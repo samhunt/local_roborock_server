@@ -178,3 +178,33 @@ def test_string_product_id_uses_cloud_numeric_id_by_model(tmp_path: Path) -> Non
     [product] = data["categoryDetailList"][0]["productList"]
     assert product["id"] == 199
     assert product["rriotid"] == "30uADinyLKa3Qpga60B1Ke"
+
+
+def test_cloud_numeric_id_beats_builtin_override_for_other_regions(tmp_path: Path) -> None:
+    # In EU/AU, a87 has product id 103 in /api/v5/product and /api/v1/appplugin,
+    # whereas MODEL_PRODUCT_ID_OVERRIDES hardcodes the US id 110. The snapshot's
+    # regional id must win so the app requests the snapshot's plugin record.
+    snapshot = {
+        "web_api_cache": {
+            "plugin_catalogs": {
+                "product": {
+                    "data": {
+                        "categoryDetailList": [
+                            {
+                                "category": {"id": 1, "code": "robot.vacuum.cleaner"},
+                                "productList": [{"id": 103, "model": "roborock.vacuum.a87"}],
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    }
+    (tmp_path / "web_api_inventory_full_snapshot.json").write_text(json.dumps(snapshot), encoding="utf-8")
+    device = dict(_DEVICE, model="roborock.vacuum.a87", product_id="7HYigCZR9rr0vBtYPvch90")
+
+    data = _products_v5(tmp_path, [device])
+
+    [product] = data["categoryDetailList"][0]["productList"]
+    assert product["id"] == 103
+    assert product["rriotid"] == "7HYigCZR9rr0vBtYPvch90"

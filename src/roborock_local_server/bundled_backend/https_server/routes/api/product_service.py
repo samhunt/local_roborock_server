@@ -38,12 +38,13 @@ def build_product_response(ctx: ServerContext) -> dict[str, Any]:
             }
         model = str(product.get("model") or "roborock.vacuum.a117")
         model_key = model.strip().lower()
-        # String product ids (e.g. a226) take the cloud's numeric id for the model;
-        # plugins are keyed by it, so a hashed id gets the app no device plugin.
-        product_id = MODEL_PRODUCT_ID_OVERRIDES.get(
-            model_key,
+        # Prefer the cloud snapshot's numeric product id for the model (which
+        # matches the regional appplugin catalog, e.g. a87 is 103 in EU vs 110
+        # in US), falling back to built-in overrides when no snapshot exists.
+        product_id = (
             cloud_product_ids.get(model_key)
-            or as_int(raw_product_id, stable_int(raw_product_id or category_name) % 1_000_000),
+            or MODEL_PRODUCT_ID_OVERRIDES.get(model_key)
+            or as_int(raw_product_id, stable_int(raw_product_id or category_name) % 1_000_000)
         )
         product_entry = {
             "id": product_id,
