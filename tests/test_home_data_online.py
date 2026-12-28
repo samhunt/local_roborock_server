@@ -728,3 +728,99 @@ def test_runtime_state_marks_vacuum_connected_on_device_credential_login(tmp_pat
     state.record_device_mqtt_login(conn_id="dev", did="1103821560705")
     snapshot = state.vacuum_snapshot()
     assert [(vac["did"], vac["connected"]) for vac in snapshot] == [("1103821560705", True)]
+
+
+def test_home_and_device_status_reads_snake_case_and_overlays_live_snapshot(tmp_path: Path) -> None:
+    config_file = write_release_config(tmp_path)
+    config = load_config(config_file)
+    paths = resolve_paths(config_file, config)
+
+    paths.runtime_dir.mkdir(parents=True, exist_ok=True)
+    paths.state_dir.mkdir(parents=True, exist_ok=True)
+    paths.inventory_path.write_text(
+        json.dumps(
+            {
+                "home": {"id": 1233716, "name": "My Home"},
+                "devices": [
+                    {
+                        "duid": "6HL2zfniaoYYV01CkVuhkO",
+                        "name": "Roborock Qrevo MaxV 2",
+                        "model": "roborock.vacuum.a87",
+                        "product_id": "5gUei3OIJIXVD3eD85Balg",
+                        "local_key": "xPd5Dr8CGGqtdDlH",
+                        "online": True,
+                    }
+                ],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    _seed_cloud_snapshot(
+        paths.cloud_snapshot_path,
+        {
+            "id": 1233716,
+            "name": "My Home",
+            "devices": [
+                {
+                    "duid": "6HL2zfniaoYYV01CkVuhkO",
+                    "name": "Roborock Qrevo MaxV 2",
+                    "productId": "5gUei3OIJIXVD3eD85Balg",
+                    "device_status": {"121": 8, "122": 12, "123": 105},
+                }
+            ],
+            "received_devices": [],
+            "products": [
+                {
+                    "id": "5gUei3OIJIXVD3eD85Balg",
+                    "name": "Roborock Qrevo MaxV",
+                    "model": "roborock.vacuum.a87",
+                    "category": "robot.vacuum.cleaner",
+                }
+            ],
+        },
+    )
+    paths.runtime_credentials_path.write_text(
+        json.dumps(
+            {
+                "devices": [
+                    {
+                        "did": "1103821560705",
+                        "duid": "6HL2zfniaoYYV01CkVuhkO",
+                        "name": "Roborock Qrevo MaxV 2",
+                        "model": "roborock.vacuum.a87",
+                        "product_id": "5gUei3OIJIXVD3eD85Balg",
+                        "localkey": "xPd5Dr8CGGqtdDlH",
+                        "local_key_source": "inventory_cloud",
+                        "device_mqtt_usr": "c25b14ceac358d2a",
+                        "updated_at": "2026-03-17T22:50:00+00:00",
+                    }
+                ],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    supervisor = ReleaseSupervisor(config=config, paths=paths)
+    supervisor.refresh_inventory_state()
+    supervisor.context.snapshot_store.record_dps(
+        "6HL2zfniaoYYV01CkVuhkO",
+        json.dumps({"dps": {"120": 0, "121": 8, "122": 95}}),
+    )
+
+    client = TestClient(supervisor.app)
+    home_resp = client.get(
+        "/v4/user/homes/1233716",
+        headers=_hawk_headers(paths.cloud_snapshot_path, "/v4/user/homes/1233716"),
+    )
+    assert home_resp.status_code == 200
+    [device] = home_resp.json()["data"]["devices"]
+    assert device["deviceStatus"] == {"120": 0, "121": 8, "122": 95, "123": 105}
+
+    detail_resp = client.get(
+        "/user/devices/6HL2zfniaoYYV01CkVuhkO",
+        headers=_hawk_headers(paths.cloud_snapshot_path, "/user/devices/6HL2zfniaoYYV01CkVuhkO"),
+    )
+    assert detail_resp.status_code == 200
+    assert detail_resp.json()["data"]["deviceStatus"] == {"120": 0, "121": 8, "122": 95, "123": 105}

@@ -362,8 +362,36 @@ def _runtime_device_for_record(
     return {}
 
 
+def _snapshot_entry(store: Any, duid: str) -> dict[str, Any] | None:
+    if store is None or not duid:
+        return None
+    try:
+        entry = store.get(duid)
+    except Exception:  # noqa: BLE001
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def _merged_device_status(existing: Any, snapshot_entry: dict[str, Any] | None) -> dict[str, Any]:
+    merged = dict(existing) if isinstance(existing, dict) else {}
+    status = (snapshot_entry or {}).get("status")
+    if not isinstance(status, dict):
+        return merged
+    for dps_key, field in (("120", "error_code"), ("121", "state"), ("122", "battery")):
+        value = status.get(field)
+        if isinstance(value, int) and not isinstance(value, bool):
+            merged[dps_key] = value
+    return merged
+
+
+def _reported_firmware(store: Any, duid: str) -> str:
+    entry = _snapshot_entry(store, duid)
+    value = (entry or {}).get("firmware_version")
+    return value if isinstance(value, str) else ""
+
+
 def _apply_reported_firmware(ctx: ServerContext, home_data: dict[str, Any]) -> dict[str, Any]:
-    """Shows the firmware version a robot reported itself (it can differ from the cloud's record after an update)."""
+    """Overlays live robot state (firmware version and deviceStatus dps) from the snapshot store."""
     store = getattr(ctx, "snapshot_store", None)
     if store is None:
         return home_data
@@ -375,20 +403,20 @@ def _apply_reported_firmware(ctx: ServerContext, home_data: dict[str, Any]) -> d
         updated = []
         for device in devices:
             if isinstance(device, dict):
-                reported = _reported_firmware(store, str(device.get("duid") or ""))
-                device = {**device, "fv": reported} if reported else device
+                entry = _snapshot_entry(store, str(device.get("duid") or ""))
+                if entry is not None:
+                    updates: dict[str, Any] = {}
+                    reported = entry.get("firmware_version")
+                    if isinstance(reported, str) and reported:
+                        updates["fv"] = reported
+                    merged_status = _merged_device_status(device.get("deviceStatus"), entry)
+                    if merged_status and merged_status != device.get("deviceStatus"):
+                        updates["deviceStatus"] = merged_status
+                    if updates:
+                        device = {**device, **updates}
             updated.append(device)
         enriched[key] = updated
     return enriched
-
-
-def _reported_firmware(store: Any, duid: str) -> str:
-    try:
-        entry = store.get(duid) if duid else None
-    except Exception:  # noqa: BLE001
-        return ""
-    value = (entry or {}).get("firmware_version")
-    return value if isinstance(value, str) else ""
 
 
 def _apply_runtime_online_status(ctx: ServerContext, home_data: dict[str, Any]) -> dict[str, Any]:
@@ -473,7 +501,7 @@ def enrich_home_data_with_cloud_snapshot(ctx: ServerContext, home_data: dict[str
                     (("extra",), "extra"),
                     (("featureSet", "feature_set"), "featureSet"),
                     (("newFeatureSet", "new_feature_set"), "newFeatureSet"),
-                    (("deviceStatus",), "deviceStatus"),
+                    (("deviceStatus", "device_status"), "deviceStatus"),
                     (("silentOtaSwitch",), "silentOtaSwitch"),
                     (("f",), "f"),
                     (("createTime", "create_time"), "createTime"),
@@ -687,12 +715,16 @@ def device_detail_payload(ctx: ServerContext, device_id: str) -> dict[str, Any]:
         ),
         "extra": get_value(raw_device, "extra", default=get_value(normalized_device, "extra", default="{}")) or "{}",
         "sn": str(get_value(raw_device, "sn", default=get_value(normalized_device, "sn", default=""))),
-        "deviceStatus": get_value(
-            raw_device,
-            "deviceStatus",
-            default=get_value(normalized_device, "deviceStatus", default={}),
-        )
-        or {},
+        "deviceStatus": _merged_device_status(
+            get_value(
+                raw_device,
+                "deviceStatus",
+                "device_status",
+                default=get_value(normalized_device, "deviceStatus", "device_status", default={}),
+            )
+            or {},
+            _snapshot_entry(getattr(ctx, "snapshot_store", None), device_id),
+        ),
         "silentOtaSwitch": as_bool(
             get_value(
                 raw_device,
